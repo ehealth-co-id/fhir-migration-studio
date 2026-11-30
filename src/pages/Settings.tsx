@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { Save, Eye, EyeOff } from 'lucide-react';
+import { useState } from 'react';
+import { ArrowLeftRight, Eye, EyeOff, Save } from 'lucide-react';
 import { Topbar } from '../components/layout/Topbar';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
@@ -7,34 +7,48 @@ import { Card } from '../components/ui/Card';
 import { ServerCard } from '../components/server/ServerCard';
 import { useServerStore } from '../store/serverStore';
 import { useSettingsStore } from '../store/settingsStore';
-import type { ServerConfig } from '../types/server';
+import type { ServerConfig, ServerRole } from '../types/server';
+
+/** Editable form state of one server card (all inputs kept as raw strings). */
+interface ServerDraft {
+  baseUrl: string;
+  tenantId: string;
+  token: string;
+}
+
+function toDraft(config: ServerConfig): ServerDraft {
+  return {
+    baseUrl: config.baseUrl,
+    tenantId: config.tenantId ?? '',
+    token: config.auth?.token ?? '',
+  };
+}
+
+function fromDraft(draft: ServerDraft): Partial<ServerConfig> {
+  return {
+    baseUrl: draft.baseUrl.trim(),
+    tenantId: draft.tenantId.trim() || undefined,
+    auth: draft.token.trim() ? { token: draft.token.trim() } : undefined,
+  };
+}
+
+function isDraftEmpty(draft: ServerDraft): boolean {
+  return !draft.baseUrl.trim() && !draft.tenantId.trim() && !draft.token.trim();
+}
 
 interface ServerFormProps {
   title: string;
-  config: ServerConfig;
-  onSave: (patch: Partial<ServerConfig>) => void;
+  draft: ServerDraft;
+  onChange: (patch: Partial<ServerDraft>) => void;
+  onSave: () => void;
 }
 
-function ServerForm({ title, config, onSave }: ServerFormProps) {
-  const [url, setUrl] = useState(config.baseUrl);
-  const [tenantId, setTenantId] = useState(config.tenantId ?? '');
-  const [token, setToken] = useState(config.auth?.token ?? '');
+function ServerForm({ title, draft, onChange, onSave }: ServerFormProps) {
   const [showToken, setShowToken] = useState(false);
   const [saved, setSaved] = useState(false);
 
-  // Reset form when config changes from outside
-  useEffect(() => {
-    setUrl(config.baseUrl);
-    setTenantId(config.tenantId ?? '');
-    setToken(config.auth?.token ?? '');
-  }, [config]);
-
   const handleSave = () => {
-    onSave({
-      baseUrl: url.trim(),
-      tenantId: tenantId.trim() || undefined,
-      auth: token.trim() ? { token: token.trim() } : undefined,
-    });
+    onSave();
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
   };
@@ -57,8 +71,8 @@ function ServerForm({ title, config, onSave }: ServerFormProps) {
         <Input
           label="Server Base URL"
           placeholder="https://fhir-server.example.com/fhir"
-          value={url}
-          onChange={(e) => setUrl(e.target.value)}
+          value={draft.baseUrl}
+          onChange={(e) => onChange({ baseUrl: e.target.value })}
           mono
           hint="The FHIR base URL including path (e.g., /fhir)"
         />
@@ -72,8 +86,8 @@ function ServerForm({ title, config, onSave }: ServerFormProps) {
               className="input input-mono"
               type={showToken ? 'text' : 'password'}
               placeholder="Leave empty for no authorization"
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
+              value={draft.token}
+              onChange={(e) => onChange({ token: e.target.value })}
               style={{ flex: 1 }}
             />
             <Button
@@ -93,8 +107,8 @@ function ServerForm({ title, config, onSave }: ServerFormProps) {
         <Input
           label="Tenant ID (optional)"
           placeholder="Leave empty to omit X-Tenant-Id header"
-          value={tenantId}
-          onChange={(e) => setTenantId(e.target.value)}
+          value={draft.tenantId}
+          onChange={(e) => onChange({ tenantId: e.target.value })}
           mono
           hint="If provided, sent as X-Tenant-Id header on every request"
         />
@@ -159,15 +173,40 @@ function BundleSettingsForm() {
 export function Settings() {
   const { source, target, setSource, setTarget, resetSourceStatus, resetTargetStatus } = useServerStore();
 
-  const handleSaveSource = (patch: Partial<ServerConfig>) => {
-    setSource(patch);
+  // Drafts live here so both cards can exchange their whole content in one go.
+  // Seeded once from the persisted store, which is only written from this page.
+  const [drafts, setDrafts] = useState<Record<ServerRole, ServerDraft>>(() => ({
+    source: toDraft(source),
+    target: toDraft(target),
+  }));
+
+  const updateDraft = (role: ServerRole, patch: Partial<ServerDraft>) =>
+    setDrafts((d) => ({ ...d, [role]: { ...d[role], ...patch } }));
+
+  const handleSaveSource = () => {
+    setSource(fromDraft(drafts.source));
     resetSourceStatus();
   };
 
-  const handleSaveTarget = (patch: Partial<ServerConfig>) => {
-    setTarget(patch);
+  const handleSaveTarget = () => {
+    setTarget(fromDraft(drafts.target));
     resetTargetStatus();
   };
+
+  /** Exchange every field (URL, token, tenant) between source and target and apply it. */
+  const handleSwap = () => {
+    const next: Record<ServerRole, ServerDraft> = {
+      source: drafts.target,
+      target: drafts.source,
+    };
+    setDrafts(next);
+    setSource(fromDraft(next.source));
+    setTarget(fromDraft(next.target));
+    resetSourceStatus();
+    resetTargetStatus();
+  };
+
+  const canSwap = !isDraftEmpty(drafts.source) || !isDraftEmpty(drafts.target);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20, maxWidth: 820 }}>
@@ -176,24 +215,44 @@ export function Settings() {
         subtitle="Configure FHIR server connections and application preferences"
       />
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <ServerForm
-            title="Source Server (Old)"
-            config={source}
-            onSave={handleSaveSource}
-          />
-          <ServerCard role="source" />
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'minmax(0, 1fr) auto minmax(0, 1fr)',
+          columnGap: 12,
+          rowGap: 16,
+        }}
+      >
+        <ServerForm
+          title="Source Server (Old)"
+          draft={drafts.source}
+          onChange={(patch) => updateDraft('source', patch)}
+          onSave={handleSaveSource}
+        />
+
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <Button
+            variant="secondary"
+            size="icon"
+            onClick={handleSwap}
+            disabled={!canSwap}
+            title="Swap source and target server settings"
+            aria-label="Swap source and target server settings"
+          >
+            <ArrowLeftRight size={14} />
+          </Button>
         </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <ServerForm
-            title="Target Server (New)"
-            config={target}
-            onSave={handleSaveTarget}
-          />
-          <ServerCard role="target" />
-        </div>
+        <ServerForm
+          title="Target Server (New)"
+          draft={drafts.target}
+          onChange={(patch) => updateDraft('target', patch)}
+          onSave={handleSaveTarget}
+        />
+
+        <ServerCard role="source" />
+        <div />
+        <ServerCard role="target" />
       </div>
       
       <BundleSettingsForm />
