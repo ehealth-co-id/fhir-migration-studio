@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Plus, Trash2, Info } from 'lucide-react';
+import { Plus, Pencil, Trash2, Info } from 'lucide-react';
 import { Topbar } from '../components/layout/Topbar';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
@@ -16,27 +16,55 @@ const EMPTY_FORM: Omit<MappingRule, 'id'> = {
   label: '',
 };
 
+/** Which rule the form modal is working on — null when closed. */
+type RuleModalState = { mode: 'add' } | { mode: 'edit'; ruleId: string } | null;
+
 export function ResourceMapping() {
-  const { rules, addRule, removeRule, clearRules } = useMappingStore();
-  const [showAdd, setShowAdd] = useState(false);
+  const { rules, addRule, updateRule, removeRule, clearRules } = useMappingStore();
+  const [modal, setModal] = useState<RuleModalState>(null);
   const [form, setForm] = useState<Omit<MappingRule, 'id'>>(EMPTY_FORM);
   const [error, setError] = useState('');
 
-  const handleAdd = () => {
+  const openAdd = () => {
+    setForm(EMPTY_FORM);
+    setError('');
+    setModal({ mode: 'add' });
+  };
+
+  const openEdit = (rule: MappingRule) => {
+    setForm({
+      resourceType: rule.resourceType,
+      sourceId: rule.sourceId,
+      targetId: rule.targetId,
+      label: rule.label ?? '',
+    });
+    setError('');
+    setModal({ mode: 'edit', ruleId: rule.id });
+  };
+
+  const closeModal = () => {
+    setModal(null);
+    setForm(EMPTY_FORM);
+    setError('');
+  };
+
+  const handleSubmit = () => {
     if (!form.sourceId.trim() || !form.targetId.trim()) {
       setError('Source ID and Target ID are required.');
       return;
     }
-    addRule({
-      id: `map-${Date.now()}`,
-      ...form,
+    const values = {
+      resourceType: form.resourceType,
       sourceId: form.sourceId.trim(),
       targetId: form.targetId.trim(),
       label: form.label?.trim() || undefined,
-    });
-    setShowAdd(false);
-    setForm(EMPTY_FORM);
-    setError('');
+    };
+    if (modal?.mode === 'edit') {
+      updateRule(modal.ruleId, values);
+    } else {
+      addRule({ id: `map-${Date.now()}`, ...values });
+    }
+    closeModal();
   };
 
   /** Split a CSV line respecting quoted fields (which may contain commas). */
@@ -126,7 +154,7 @@ export function ResourceMapping() {
                 Clear All
               </Button>
             )}
-            <Button variant="primary" size="sm" icon={<Plus size={13} />} onClick={() => setShowAdd(true)}>
+            <Button variant="primary" size="sm" icon={<Plus size={13} />} onClick={openAdd}>
               Add Rule
             </Button>
           </>
@@ -163,7 +191,7 @@ export function ResourceMapping() {
               Add rules to rewrite Practitioner, Location, HealthcareService, and Organization references
               from your source server IDs to the corresponding IDs on your target server.
             </div>
-            <Button variant="primary" size="sm" icon={<Plus size={13} />} onClick={() => setShowAdd(true)}>
+            <Button variant="primary" size="sm" icon={<Plus size={13} />} onClick={openAdd}>
               Add First Rule
             </Button>
           </div>
@@ -202,14 +230,26 @@ export function ResourceMapping() {
                           </td>
                           <td style={{ color: 'var(--color-text-muted)' }}>{rule.label ?? '—'}</td>
                           <td>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              onClick={() => removeRule(rule.id)}
-                              title="Remove rule"
-                            >
-                              <Trash2 size={13} />
-                            </Button>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                onClick={() => openEdit(rule)}
+                                title="Edit rule"
+                                aria-label={`Edit rule ${rule.resourceType}/${rule.sourceId}`}
+                              >
+                                <Pencil size={13} />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                onClick={() => removeRule(rule.id)}
+                                title="Remove rule"
+                                aria-label={`Remove rule ${rule.resourceType}/${rule.sourceId}`}
+                              >
+                                <Trash2 size={13} />
+                              </Button>
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -222,18 +262,18 @@ export function ResourceMapping() {
         </div>
       )}
 
-      {/* Add rule modal */}
+      {/* Add / edit rule modal */}
       <Modal
-        open={showAdd}
-        onClose={() => { setShowAdd(false); setError(''); setForm(EMPTY_FORM); }}
-        title="Add Mapping Rule"
+        open={modal !== null}
+        onClose={closeModal}
+        title={modal?.mode === 'edit' ? 'Edit Mapping Rule' : 'Add Mapping Rule'}
         footer={
           <>
-            <Button variant="ghost" onClick={() => { setShowAdd(false); setError(''); setForm(EMPTY_FORM); }}>
+            <Button variant="ghost" onClick={closeModal}>
               Cancel
             </Button>
-            <Button variant="primary" onClick={handleAdd}>
-              Add Rule
+            <Button variant="primary" onClick={handleSubmit}>
+              {modal?.mode === 'edit' ? 'Save Changes' : 'Add Rule'}
             </Button>
           </>
         }
